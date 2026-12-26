@@ -842,7 +842,7 @@ export async function ensureAccessList(cf, accountId, { listId = '', adopt = '' 
  * So extra destinations survive until somebody removes them from the Access
  * application by hand, which is where they came from.
  */
-function carriedOverDestinations(existing, hostname) {
+export function carriedOverDestinations(existing, hostname) {
   const names = new Set();
   for (const d of (existing && existing.destinations) || []) {
     const uri = d && d.uri;

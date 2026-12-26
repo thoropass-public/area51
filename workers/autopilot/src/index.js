@@ -36,6 +36,10 @@
 // There is no shared secret and no worker secret: keys are per-person, minted
 // and revoked with `./a51 users`, and only their sha256 is ever stored.
 //
+// The one exception is IP allowlist mode, which is off by default. There the
+// source IP decides, and the Authorization header is not read at all. See
+// workers/shared/ip-allowlist.js.
+//
 // The /-/* prefix on managed endpoint URIs is hardcoded server-side
 // and cannot be widened by the client. Any CRUD call referencing a URI that
 // doesn't start with /-/ returns 400.
@@ -43,6 +47,8 @@
 // No edge caching. Every call hits D1 directly. (Earlier versions of this
 // worker cached the read responses for 60s; removed because agents polling
 // during active engagements want freshness over read-cost optimization.)
+
+import { allowlistGate } from '../../shared/ip-allowlist.js';
 
 const WINDOW_MINUTES = 60;
 const WINDOW_MS = WINDOW_MINUTES * 60 * 1000;
@@ -708,21 +714,30 @@ async function handleMcp(request, env) {
 
 export default {
   async fetch(request, env, ctx) {
+    // First, before we even parse the URL. Does nothing unless IP allowlist mode
+    // is on.
+    const ipMode = allowlistGate(request, env, 'autopilot');
+    if (ipMode.response) return ipMode.response;
+
     const url = new URL(request.url);
     const path = url.pathname;
     log('agent_hit', { method: request.method, path });
 
-    const auth = await authenticate(request, env);
-    if (!auth.ok) {
-      log('agent_unauthorized', { method: request.method, path, reason: auth.reason, status: auth.status });
-      return auth.status === 503
-        ? new Response('Authentication is temporarily unavailable', { status: 503 })
-        : new Response('Unauthorized', { status: 401 });
+    // In IP allowlist mode the IP check above has already decided, so any key the
+    // agent still sends is ignored.
+    if (!ipMode.on) {
+      const auth = await authenticate(request, env);
+      if (!auth.ok) {
+        log('agent_unauthorized', { method: request.method, path, reason: auth.reason, status: auth.status });
+        return auth.status === 503
+          ? new Response('Authentication is temporarily unavailable', { status: 503 })
+          : new Response('Unauthorized', { status: 401 });
+      }
+      // The key id is public and the email identifies the operator, so both are
+      // safe to log, and they are what makes a call attributable to a person.
+      // The key itself is never logged.
+      log('agent_authorized', { method: request.method, path, key_id: auth.keyId, email: auth.email });
     }
-    // The key id is public and the email identifies the operator, so both are
-    // safe to log, and they are what makes a call attributable to a person.
-    // The key itself is never logged.
-    log('agent_authorized', { method: request.method, path, key_id: auth.keyId, email: auth.email });
 
     try {
       // Read endpoints.

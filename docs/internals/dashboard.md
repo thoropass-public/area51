@@ -8,6 +8,14 @@ It answers on exactly one hostname. The Worker sets `workers_dev = false` and
 what lets Cloudflare Access guard the whole thing with a single destination. See
 [decisions.md](../decisions.md#the-dashboard-is-a-worker-not-a-pages-project).
 
+In [IP allowlist mode](../guides/ip-allowlist-mode.md) there is no Access, so the
+Worker checks the source IP. That check has to cover the static files too, which
+normally never touch the Worker. For this mode the CLI renders
+`run_worker_first = true` and adds an `ASSETS` binding, and the Worker serves the
+files itself once the check has passed. Page loads then count as Worker requests.
+If your IP drops off the list while a tab is open, the tab reloads as it would for
+an expired session, and you see the `403`.
+
 ## No build step
 
 `dashboard/public/index.html` loads React, ReactDOM and Babel-standalone from a CDN, then
@@ -92,7 +100,7 @@ dashboard/
 └── src/                     server side; never served
     ├── index.js             the Worker: entry, guard, route table, one try/catch
     ├── router.js            the matcher (literal-beats-param, raw-pathname segments)
-    ├── router.test.mjs      the repo's only test file; precedence fails silently
+    ├── router.test.mjs      one of two test files; precedence fails silently
     └── api/                 the JSON API handlers (see api.md)
 ```
 
@@ -131,7 +139,7 @@ A Worker is a single `fetch` handler, so that table is written out in
   which risks decoding that `%2F` back into a separator and splitting one
   parameter across two segments.
 
-`router.test.mjs` pins both. It is the only test file in the repository because
+`router.test.mjs` pins both. It is one of only two test files in the repository because
 this is the only behavior here that breaks *silently*. See
 [decisions.md](../decisions.md#one-test-file-for-route-precedence-and-only-that).
 

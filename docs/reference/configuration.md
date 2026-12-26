@@ -19,8 +19,8 @@ change requires:
 
 | Path | Values | To apply a change |
 |---|---|---|
-| **Rendered into `wrangler.toml`** at deploy time (bindings, `[vars]`, cron) | `WORKER_NAME`, `D1_*`, `R2_*`, `FALLBACK_ADDRESS`, `CLEANUP_*`, `AGENT_WORKER_NAME` | `./a51 deploy <target>` |
-| **Set on Cloudflare via the API** (DNS, Custom Domains, policies) | hostnames, `ACCESS_*` | `./a51 setup`, or the narrower `./a51 black-holes` / `./a51 users` |
+| **Rendered into `wrangler.toml`** at deploy time (bindings, `[vars]`, cron) | `WORKER_NAME`, `D1_*`, `R2_*`, `FALLBACK_ADDRESS`, `CLEANUP_*`, `AGENT_WORKER_NAME`, `IP_ALLOWLIST` | `./a51 deploy <target>` |
+| **Set on Cloudflare via the API** (DNS, Custom Domains, policies) | hostnames, `ACCESS_*`, `IP_ALLOWLIST_MODE` | `./a51 setup`, or the narrower `./a51 black-holes` / `./a51 users` |
 | **Used only by the CLI on your machine** | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE` | nothing to deploy |
 
 No key appears in this file, including your own. Every operator's key is shown
@@ -109,6 +109,19 @@ Delete the record, or point the key here at a hostname that is free, and re-run.
 | `ACCESS_TEAM_NAME` | derived from the zone | Only used when the account has no Zero Trust organization yet; becomes `<name>.cloudflareaccess.com`. **Globally unique across all Cloudflare customers**, so if creation fails, pick another. |
 | `ACCESS_SESSION_DURATION` | `24h` | How long a login lasts. Formats: `30m`, `24h`, `730h`. Shorter means more one-time PINs; longer means a stolen laptop stays logged in. The dashboard auto-reloads when a session expires mid-use ([dashboard.md](../internals/dashboard.md#expired-session-handling)). |
 
+### IP allowlist mode
+
+Optional, and off unless you turn it on. It replaces both Cloudflare Access and
+Autopilot keys with a source IP check. The [guide](../guides/ip-allowlist-mode.md)
+covers what you gain and what you give up.
+
+| Key | Default | Notes |
+|---|---|---|
+| `IP_ALLOWLIST_MODE` | empty (off) | `1` or `true` turns it on. Empty, `0` or `false` means off. Anything else is an error, and the CLI won't deploy it. Run `./a51 setup` after changing it, because Access has to be removed or restored in the right order. |
+| `IP_ALLOWLIST` | empty | The IPv4 and IPv6 addresses or CIDR ranges that may connect, separated by commas. **If the mode is on and this is empty or has any mistake in it, every request is refused.** `/0` is not accepted. Not used while the mode is off. |
+| `IP_ALLOWLIST_ACCESS_REMOVED` | not present | Written by setup, so leave it alone. `1` means Cloudflare Access has been removed and not restored yet. It is how `./a51 deploy` knows a switch is only half done. |
+| `IP_ALLOWLIST_DEV_ALLOW_MISSING_IP` | not present | Local development only, and it goes in `.dev.vars`, never in `.env`. Lets a request through when there is no `CF-Connecting-IP` header at all. |
+
 ### Storage
 
 | Key | Default | Notes |
@@ -143,7 +156,8 @@ leaves the old one running, still bound to its domains. See
 
 ### Autopilot
 
-Nothing to configure. Autopilot authenticates every call against the D1 `users`
+Nothing to configure, unless you use [IP allowlist mode](#ip-allowlist-mode).
+Autopilot authenticates every call against the D1 `users`
 table. There is no shared secret and no Worker Secret, so a key added or revoked
 with `./a51 users` takes effect immediately, with no deploy.
 

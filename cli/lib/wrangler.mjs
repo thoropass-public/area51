@@ -25,6 +25,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { repoRoot } from './env.mjs';
 import { die, color, plain, trace, isVerbose, sym } from './log.mjs';
+import { applyAllowlistConfig } from './ip-allowlist.mjs';
 
 /**
  * Worker targets: CLI name → directory + the .env keys its template needs.
@@ -112,7 +113,7 @@ export function renderWranglerConfig(target, env) {
     die(`unsubstituted placeholders in ${spec.dir}/wrangler.toml.template: ${[...new Set(leftover)].join(', ')}`);
   }
 
-  writeFileSync(outputPath, rendered);
+  writeFileSync(outputPath, applyAllowlistConfig(rendered, target, env));
   return outputPath;
 }
 

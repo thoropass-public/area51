@@ -101,6 +101,16 @@ order, is [guides/upgrading](upgrading.md).
 | The agent does not see new tools or guidance | MCP clients read tool descriptions at connect time | Reconnect the server, or restart the session |
 | Requests / emails come back empty during an engagement | Nothing arrived in the last 60 minutes, or the black hole is not bound | Confirm with `curl -i https://<black-hole>/probe` |
 
+## IP allowlist mode
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `403` with `source_ip_not_allowed`, though you are on the VPN | Cloudflare sees a different address than you expect. Often it is IPv6, or traffic that skips the VPN | Open `https://<dashboard-host>/cdn-cgi/trace`, which shows the `ip=` Cloudflare sees. Add it, or fix the route |
+| Everybody gets a `403` | The list has a mistake in it, or only holds private addresses from inside the VPN | Run `./a51 doctor`, and look for `ip_allowlist_error` in the logs |
+| `./a51 deploy` says the mode has not been applied yet, or that Access has not been restored yet | `IP_ALLOWLIST_MODE` was changed but the switch hasn't been run | `./a51 setup` |
+| Switching off keeps ending with `IP allowlist mode is still active` | Setup can't see the Access login on the dashboard's address | Open the dashboard in a private window. If it doesn't show the Access login, fix that first, then re-run `./a51 setup` |
+| The dashboard says the session expired, then shows the `403` | Your IP dropped off the list, usually because the VPN disconnected | Reconnect and reload |
+
 ## Retention
 
 | Symptom | Cause | Fix |

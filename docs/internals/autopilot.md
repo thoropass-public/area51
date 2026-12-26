@@ -50,6 +50,15 @@ every call is attributable to a person.
 Rotating breaks every agent registered with the old key at once. There is no
 grace period and no second accepted value.
 
+### In IP allowlist mode
+
+None of the above applies when [IP allowlist mode](../guides/ip-allowlist-mode.md)
+is on. The Worker checks the source IP before anything else and never reads the
+`Authorization` header, so a key is neither needed nor checked. An address that is
+not on the list gets a `403` with a JSON body, on `/mcp` as well, so an MCP client
+sees a plain error rather than a login page. The `/-/` prefix, the 60-minute
+window and the missing `FILES` binding all stay as they are.
+
 ## REST routes
 
 | Method | Path | Returns |

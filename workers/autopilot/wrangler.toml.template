@@ -35,3 +35,6 @@ bucket_name = "${R2_BUCKET_NAME}"
 # No secrets and no [vars] credentials. Every call is authenticated against the
 # `users` table in the D1 database above, so operator keys travel with the
 # database rather than with a deploy, so `./a51 users add` takes effect at once.
+#
+# IP allowlist mode is the one case that adds [vars], and the CLI appends them
+# while rendering. See cli/lib/ip-allowlist.mjs.

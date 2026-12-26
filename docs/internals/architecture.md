@@ -24,7 +24,7 @@ for Cloudflare Access to guard
 | **R2: captured email** | binding `EML` on all four Workers | One verbatim `.eml` per captured message at `emails/<id>.eml`. |
 | **R2: endpoint files** | binding `FILES` (catcher, dashboard, cleanup) | One object per file-backed endpoint, keyed by a random UUID. The dashboard is the only writer; the catcher reads; cleanup only deletes, on the monthly `/-/` purge; Autopilot has no binding to it at all. |
 | **Email Routing** | per black hole zone | A catch-all rule that hands every inbound message to the catcher's `email()` handler. |
-| **Cloudflare Access** | Zero Trust app on the dashboard hostname | The dashboard's only authentication. |
+| **Cloudflare Access** | Zero Trust app on the dashboard hostname | The dashboard's only authentication, unless [IP allowlist mode](../guides/ip-allowlist-mode.md) is on. |
 
 All four Workers are deployed **independently** and share state exclusively
 through D1 and R2. There is no service binding, no queue and no RPC between them.

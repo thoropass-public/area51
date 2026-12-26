@@ -5,7 +5,9 @@ Base path `https://<dashboard-host>/api/`, served by the dashboard Worker from
 consumed **same-origin** by the dashboard frontend and by nothing else: there is
 no CORS header, no API key, and no versioning. Authentication is entirely
 Cloudflare Access at the edge, so a request that reaches a handler has already
-been authorized.
+been authorized. The exception is
+[IP allowlist mode](../guides/ip-allowlist-mode.md), where the Worker checks the
+source IP itself and answers `403` if it is not on the list.
 
 `[assets] run_worker_first = ["/api/*"]` is what routes these paths to the Worker
 at all; everything else on the host is served from `public/` without invoking it.

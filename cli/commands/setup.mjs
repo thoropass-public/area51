@@ -25,6 +25,9 @@ import {
 import { printTokenPermissions } from '../lib/permissions.mjs';
 import { deployWorker, wranglerBin, WORKER_TARGETS } from '../lib/wrangler.mjs';
 import { listUsers, upsertUser, normalizeEmail, mcpRegisterLines, syncOperators, allowListFrom } from '../lib/users.mjs';
+import {
+  requireUsableAllowlist, unreachableEntries, removeAccess, waitForAccess, finishSwitchOff, probeGate,
+} from '../lib/ip-allowlist.mjs';
 
 const DEFAULTS = {
   D1_DATABASE_NAME: 'area51',
@@ -68,6 +71,22 @@ export async function run(args) {
   // Thirteen numbered steps, so each header can say [3/13] and a reader can tell
   // how much is left. Keep this in step with the step() calls below.
   setStepTotal(13);
+
+  // IP allowlist mode. Off by default, and with it off `leavingAllowlist` is false
+  // too, so none of the branches on these two run.
+  const ipMode = requireUsableAllowlist(env);
+  const leavingAllowlist = !ipMode.on && ipMode.accessRemoved;
+  if (leavingAllowlist) setStepTotal(14);
+  if (ipMode.on) {
+    plain('');
+    warn(`IP allowlist mode is on. Only ${ipMode.entries.map((e) => e.text).join(', ')} will reach the dashboard and Autopilot.`);
+    const unreachable = unreachableEntries(ipMode);
+    if (unreachable.length) {
+      warn(`${unreachable.join(', ')} can never match, because Cloudflare sees public addresses only.`);
+      hint('Use the public IP your VPN sends traffic from, not an address inside it.');
+    }
+  }
+
   step('Cloudflare credentials');
 
   if (!env.CLOUDFLARE_API_TOKEN) {
@@ -151,8 +170,8 @@ export async function run(args) {
   plain('');
   plain(`    ${color.dim('HTTP callbacks ')}  https://${color.bold(zoneName)}/<anything>`);
   plain(`    ${color.dim('Email callbacks')}  <anything>@${color.bold(zoneName)}`);
-  plain(`    ${color.dim('AREA 51        ')}  https://${env.DASHBOARD_HOSTNAME} ${color.dim('the dashboard, behind Cloudflare Access')}`);
-  plain(`    ${color.dim('Autopilot      ')}  https://${env.AUTOPILOT_HOSTNAME} ${color.dim('MCP / REST for agents, per-operator key')}`);
+  plain(`    ${color.dim('AREA 51        ')}  https://${env.DASHBOARD_HOSTNAME} ${color.dim(ipMode.on ? 'the dashboard, allowed IPs only' : 'the dashboard, behind Cloudflare Access')}`);
+  plain(`    ${color.dim('Autopilot      ')}  https://${env.AUTOPILOT_HOSTNAME} ${color.dim(ipMode.on ? 'MCP / REST for agents, allowed IPs only' : 'MCP / REST for agents, per-operator key')}`);
   plain('');
 
   if (!(await confirmZoneTakeover(cf, zone, env, { dryRun }))) {
@@ -203,7 +222,9 @@ export async function run(args) {
       existingOperators = await listUsers(cf, accountId, env.D1_DATABASE_ID);
     } catch { /* no database, no table, no permission; fall through and ask */ }
   }
-  if (existingOperators.length) {
+  if (ipMode.on) {
+    skip(`not needed in IP allowlist mode (${existingOperators.length} kept in the database)`);
+  } else if (existingOperators.length) {
     skip(`${existingOperators.length} operator${existingOperators.length === 1 ? '' : 's'} already configured: ${existingOperators.map((u) => u.email).join(', ')}`);
   } else {
     plain('');
@@ -251,7 +272,9 @@ export async function run(args) {
     `Worker             ${env.CLEANUP_WORKER_NAME} (cron ${env.CLEANUP_CRON}, no domain)`,
     `Worker             ${env.DASHBOARD_WORKER_NAME} → https://${env.DASHBOARD_HOSTNAME}`,
     `Email Routing      *@${zoneName} → ${env.WORKER_NAME}`,
-    `Cloudflare Access  ${env.DASHBOARD_HOSTNAME} for ${firstOperator || existingOperators.map((u) => u.email).join(', ')}`,
+    ipMode.on
+      ? `Cloudflare Access  ${color.yellow('removed')}, with its policy and email list`
+      : `Cloudflare Access  ${env.DASHBOARD_HOSTNAME} for ${firstOperator || existingOperators.map((u) => u.email).join(', ')}`,
     `Operator           ${firstOperator ? `${firstOperator} ${color.dim('(+ an Autopilot key, shown once at the end)')}` : color.dim('unchanged')}`,
   ];
   plain('');
@@ -336,7 +359,7 @@ export async function run(args) {
     else if (seeded.ok && firstOperator) skip(`${firstOperator} is already an operator, so keeping their existing key`);
 
     // Everyone in the table, which from here on is the only allow-list there is.
-    const listed = await attempt(
+    const listed = ipMode.on ? { value: [] } : await attempt(
       followUps,
       'could not read the users table to build the Access allow-list',
       () => allowListFrom(cf, accountId, db.id),
@@ -354,6 +377,32 @@ export async function run(args) {
     () => ensureBuckets(cf, accountId, { emails: env.R2_BUCKET_NAME, files: env.R2_FILES_BUCKET_NAME }, followUps),
   );
 
+  // ── leaving IP allowlist mode ─────────────────────────────────────────────
+  // The Workers that are live still check the source IP. Access has to be back,
+  // and seen answering on the real hostname, before they are replaced with ones
+  // that do not.
+  let holdGated = false;
+  if (leavingAllowlist) {
+    step('Restore Cloudflare Access');
+    const before = followUps.length;
+    await attempt(
+      followUps,
+      `could not restore Cloudflare Access on ${env.DASHBOARD_HOSTNAME}`,
+      () => syncOperators(cf, accountId, env, { followUps, force: true }),
+      'Fix the cause, then run `./a51 setup` again.',
+    );
+    if (followUps.length === before && await waitForAccess(env.DASHBOARD_HOSTNAME)) {
+      ok(`${env.DASHBOARD_HOSTNAME} shows the Access login again`);
+    } else {
+      holdGated = true;
+      warn('Access is not answering yet, so the dashboard and Autopilot keep the IP check');
+      followUps.push({
+        label: 'IP allowlist mode is still active',
+        detail: 'Cloudflare Access was not confirmed on the dashboard, so the IP check stays in place.\nRun `./a51 setup` again in a minute.',
+      });
+    }
+  }
+
   // ── 6. workers ────────────────────────────────────────────────────────────
   const skipUploads = !canUpload || !db.id;
 
@@ -368,9 +417,14 @@ export async function run(args) {
   // No secret to install. Autopilot authenticates against the D1 users table, so
   // its credentials travel with the database rather than with the deploy. That
   // is what makes `./a51 users add` take effect without one.
+  let autopilotLive = false;
   if (skipUploads) {
     skip(canUpload ? 'skipped, no database id to bind' : 'skipped, wrangler is not installed');
-  } else if (!deployWorker('autopilot', env).ok) {
+  } else if (holdGated) {
+    skip('skipped, waiting for Cloudflare Access');
+  } else if (deployWorker('autopilot', env).ok) {
+    autopilotLive = true;
+  } else {
     followUps.push({ label: `${env.AGENT_WORKER_NAME} failed to deploy`, detail: 'Fix the error above, then run `./a51 deploy autopilot`.' });
   }
 
@@ -386,11 +440,18 @@ export async function run(args) {
   step(`Deploy ${WORKER_TARGETS.dashboard.label}`);
   // Its D1 and R2 bindings are declared in dashboard/wrangler.toml.template and
   // travel with this upload, so the worker is never live without them.
+  let dashboardLive = false;
   if (skipUploads) {
     skip(canUpload ? 'skipped, no database id to bind' : 'skipped, wrangler is not installed');
-  } else if (!deployWorker('dashboard', env).ok) {
+  } else if (holdGated) {
+    skip('skipped, waiting for Cloudflare Access');
+  } else if (deployWorker('dashboard', env).ok) {
+    dashboardLive = true;
+  } else {
     followUps.push({ label: `${env.DASHBOARD_WORKER_NAME} failed to deploy`, detail: 'Fix the error above, then run `./a51 deploy dashboard`.' });
   }
+
+  if (leavingAllowlist && autopilotLive && dashboardLive) finishSwitchOff(env);
 
   // ── 7. hostnames ──────────────────────────────────────────────────────────
   step('Black hole hostname');
@@ -452,16 +513,32 @@ export async function run(args) {
   // `force` because setup must converge the application itself, not just the
   // list: on a first run there is no application yet, and on a re-run the policy
   // is what has to be proven correct.
-  await attempt(
-    followUps,
-    `could not configure Cloudflare Access on ${env.DASHBOARD_HOSTNAME}`,
-    () => syncOperators(cf, accountId, env, { followUps, force: true }),
-    'Re-run `./a51 users sync` once the cause is fixed. Until it succeeds the dashboard is UNPROTECTED.',
-  );
+  if (ipMode.on) {
+    // Going the other way: the Workers just deployed check the source IP, so
+    // Access can go. removeAccess confirms that with Cloudflare first.
+    const removed = await attempt(
+      followUps,
+      'could not finish removing Cloudflare Access',
+      () => removeAccess(cf, accountId, env, followUps),
+      'The IP check is live either way. Fix the cause, then run `./a51 setup` again.',
+    );
+    if (removed.value) await reportGate(env, followUps);
+  } else if (leavingAllowlist) {
+    skip('already handled above');
+  } else {
+    await attempt(
+      followUps,
+      `could not configure Cloudflare Access on ${env.DASHBOARD_HOSTNAME}`,
+      () => syncOperators(cf, accountId, env, { followUps, force: true }),
+      'Re-run `./a51 users sync` once the cause is fixed. Until it succeeds the dashboard is UNPROTECTED.',
+    );
+  }
   const accessProtected = followUps.length === followUpsBeforeAccess;
 
   // ── done ──────────────────────────────────────────────────────────────────
-  printSummary(env, mintedKey, accessProtected);
+  // While leaving IP allowlist mode the dashboard is covered at every point, by
+  // the IP check or by Access, so the "NOT protected" warning would be wrong.
+  printSummary(env, mintedKey, accessProtected || ipMode.on || leavingAllowlist, ipMode.on);
 
   if (followUps.length) {
     heading(`${color.yellow(`Needs a human (${followUps.length})`)}`);
@@ -596,7 +673,26 @@ async function findDerivedHostnameConflicts(cf, accountId, zone, env) {
   return conflicts;
 }
 
-function printSummary(env, mintedKey, accessProtected) {
+/** Try both hosts from here and say what they did. A bad answer is a follow-up. */
+async function reportGate(env, followUps) {
+  for (const [hostname, path] of [[env.AUTOPILOT_HOSTNAME, '/domains'], [env.DASHBOARD_HOSTNAME, '/']]) {
+    let result;
+    // Deleting an Access application and binding a new hostname both take a
+    // little while to reach every edge.
+    for (let i = 0; i < 6; i++) {
+      if (i) await new Promise((resolve) => { setTimeout(resolve, 5000); });
+      result = await probeGate(hostname, path, env);
+      if (result.level === 'ok') break;
+    }
+    if (result.level === 'ok') ok(result.message);
+    else {
+      warn(result.message);
+      followUps.push({ label: result.message, detail: 'Run `./a51 doctor` in a minute. If it still says this, do not rely on the instance until it is fixed.' });
+    }
+  }
+}
+
+function printSummary(env, mintedKey, accessProtected, allowlistOn = false) {
   heading('Deployed');
   plain('');
   plain(`  AREA 51      ${color.cyan(`https://${env.DASHBOARD_HOSTNAME}`)}`);
@@ -613,7 +709,12 @@ function printSummary(env, mintedKey, accessProtected) {
   // A key exists in readable form for exactly this moment. On a re-run against a
   // live deployment there is no new key. The existing one still works and
   // cannot be reprinted, so point at the command that replaces it instead.
-  if (mintedKey) {
+  if (allowlistOn) {
+    plain(`  ${color.bold('IP allowlist mode')} ${color.dim('the source IP is the only check, and no key is needed')}`);
+    plain('');
+    plain(`    claude mcp add autopilot https://${env.AUTOPILOT_HOSTNAME}/mcp --transport http`);
+    plain('');
+  } else if (mintedKey) {
     plain(`  ${color.bold('Your Autopilot key')} ${color.dim('shown once, now:')}`);
     plain('');
     plain(`    ${color.bold(color.green(mintedKey.key))}`);

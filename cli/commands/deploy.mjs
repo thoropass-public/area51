@@ -10,6 +10,7 @@ import { loadContext } from '../lib/context.mjs';
 import { step, heading, plain, color, resetSteps, die } from '../lib/log.mjs';
 import { deployWorker, requireWrangler, WORKER_TARGETS } from '../lib/wrangler.mjs';
 import { applySchema } from '../lib/provision.mjs';
+import { refusePendingSwitch } from '../lib/ip-allowlist.mjs';
 
 // Schema FIRST, and that order is load-bearing rather than tidy. Worker code
 // reads columns; a worker that ships before the column it selects does not fail
@@ -29,6 +30,7 @@ export async function run(args) {
 
   const { env, cf, accountId } = await loadContext({ needDatabase: true });
   const targets = target === 'all' ? TARGETS : [target];
+  refusePendingSwitch(env, targets);
   // `schema` is pure REST and needs no wrangler. Only insist on the binary when
   // a target actually uploads something, so `deploy schema` works on a checkout
   // where `npm install` has not run.

@@ -103,6 +103,10 @@ everything else. The conflict comes back as a follow-up and the run exits `2`.
 
 Safe to re-run at any time. Full step-by-step: [getting-started](../guides/getting-started.md).
 
+With `IP_ALLOWLIST_MODE` set, setup also removes Cloudflare Access, and with it
+cleared again setup puts Access back. Both happen in an order that never leaves
+the dashboard open. See [IP allowlist mode](../guides/ip-allowlist-mode.md).
+
 ## deploy
 
 ```
@@ -121,6 +125,9 @@ Uploads code that is already provisioned. Defaults to `all`.
 
 A configuration change and a code change ship the same way, since the Worker
 config is regenerated from `.env` on every deploy.
+
+There is one exception. After changing `IP_ALLOWLIST_MODE`, `deploy` refuses to
+upload the dashboard or Autopilot until you have run `./a51 setup`.
 
 ## status
 
@@ -299,6 +306,10 @@ the Zero Trust organization, the One-time PIN login method, the application, its
 allow policy, and its destination. There is exactly one destination,
 `DASHBOARD_HOSTNAME`, because the dashboard worker has `workers_dev` and
 `preview_urls` off and answers on no other name.
+
+In [IP allowlist mode](../guides/ip-allowlist-mode.md) nobody signs in and nobody
+needs a key, so `add`, `remove`, `rotate-key` and `sync` stop with an error. `list`
+still works, and the rows stay in the database.
 
 ### Keys
 

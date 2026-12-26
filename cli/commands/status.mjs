@@ -14,6 +14,7 @@
 import { loadContext } from '../lib/context.mjs';
 import { heading, section, plain, color, kv, table, info, sym } from '../lib/log.mjs';
 import { listUsers } from '../lib/users.mjs';
+import { allowlistState } from '../lib/ip-allowlist.mjs';
 
 const unset = color.dim('(not set)');
 
@@ -50,7 +51,16 @@ export async function run() {
     ? color.dim('off')
     : `${purge} ${color.dim(purge === 'monthly' ? '(first Sunday)' : purge === 'weekly' ? '(Sundays)' : '')}`);
 
-  section('Operators');
+  const ipMode = allowlistState(env);
+  if (ipMode.on || ipMode.error || ipMode.accessRemoved) {
+    section('IP allowlist mode');
+    if (ipMode.error) kv('mode', color.red(ipMode.error));
+    else if (ipMode.on !== ipMode.accessRemoved) kv('mode', color.yellow(`turning ${ipMode.on ? 'on' : 'off'}, run ./a51 setup to finish`));
+    else kv('mode', color.green('on'));
+    if (ipMode.entries.length) kv('allowed', ipMode.entries.map((e) => e.text).join(', '));
+  }
+
+  section(ipMode.on ? 'Operators (kept, not in use)' : 'Operators');
   await printUsers(cf, accountId, env);
   kv('session', env.ACCESS_SESSION_DURATION || color.dim('(default)'));
 

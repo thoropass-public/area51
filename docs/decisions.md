@@ -793,8 +793,8 @@ so both extra destinations are needed and each is separately forgettable.
 
 ## One test file, for route precedence, and only that
 
-`dashboard/src/router.test.mjs` is the only test file in the repository. Plain
-node, no dependencies, no framework: `node dashboard/src/router.test.mjs`.
+`dashboard/src/router.test.mjs` was the first test file in the repository, and
+there is only one other. Plain node, no dependencies, no framework: `node dashboard/src/router.test.mjs`.
 
 **Why an exception to "no test suite":** `./a51 doctor` works as the acceptance
 test because nearly everything here fails *loudly*: a missing binding 500s, an
@@ -816,6 +816,46 @@ arrive percent-encoded, and `%2F` must stay inside one segment), and 404-vs-405.
 It does not test handlers, D1, or R2. Those fail loudly and `doctor` covers them.
 Turning this into a general test suite is a different decision from the one made
 here.
+
+**The second file.** `workers/shared/ip-allowlist.test.mjs` was added later, under the
+same rule. It covers the source IP check behind IP allowlist mode. If a range
+matches one bit too wide, everyone on the list still gets in, `doctor` is happy,
+and the only sign is a stranger getting in as well. That is a silent failure in
+the one place it matters most.
+
+## IP allowlist mode is optional, and refuses when in doubt
+
+`IP_ALLOWLIST_MODE` swaps Cloudflare Access and Autopilot keys for a source IP
+check inside the two Workers. It is off by default. The
+[guide](guides/ip-allowlist-mode.md) explains how to use it.
+
+**Why it exists:** some teams already put all their traffic through a VPN, and
+for them the emailed PIN and the keys are a second login guarding the same people.
+
+**Why one bad entry refuses everybody:** skipping the bad entry would leave the
+operator believing somebody is on the list who isn't. Refusing everybody is loud
+and gets fixed. The CLI runs the same parser before a deploy, so it is normally
+caught there.
+
+**Why only `setup` switches it:** the order matters. Turning it on has to confirm
+the IP check is live before Access goes. Turning it off has to see Access answer
+before the IP check goes. `deploy` uploads code and can't promise either, so it
+refuses while a switch is unfinished.
+
+**Why the static files go through the Worker:** `run_worker_first` is limited to
+`/api/*` to keep page loads free. That works because Access covers the whole
+hostname. Without Access, the page itself would be public, so in this mode every
+request goes through the Worker.
+
+**What it costs:** names in the logs, for one. There is also no protection against
+a web page that makes an allowed person's browser send a request. The JSON routes
+don't check `Content-Type`, so a cross-site `POST` would be accepted. We chose to
+document that and keep the mode to the IP check alone. If you want to close it,
+refuse requests with a foreign `Origin`, after the IP check and never in place of
+it.
+
+**What it leaves alone:** the `users` table. The operators and their key hashes
+stay in D1 so that going back needs nothing but `./a51 setup`.
 
 ## Cloudflare Access is part of setup, not an afterthought
 

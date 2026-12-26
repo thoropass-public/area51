@@ -55,6 +55,10 @@ enabled = true
 #
 # There is deliberately no `binding`: the Worker never serves an asset itself,
 # so it is given no handle with which to read one.
+#
+# IP allowlist mode changes both of those when the config is rendered: every
+# request goes through the Worker so the IP check covers these files too, and the
+# Worker gets an ASSETS binding to serve them with. See cli/lib/ip-allowlist.mjs.
 [assets]
 directory = "./public"
 run_worker_first = ["/api/*"]
@@ -85,4 +89,5 @@ bucket_name = "${R2_FILES_BUCKET_NAME}"
 
 # No secrets and no [vars]. Access enforces who may reach this hostname at
 # Cloudflare's edge, from the operator email list projected out of the D1
-# `users` table, so the Worker itself has no credential to hold.
+# `users` table, so the Worker itself has no credential to hold. IP allowlist mode
+# is the one case that adds [vars], and the CLI appends them while rendering.

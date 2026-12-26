@@ -60,12 +60,14 @@ worker's Logs in the Cloudflare dashboard.
 | `cli/lib/wrangler.mjs` | Worker target table, `wrangler.toml` rendering, wrangler invocation |
 | `cli/lib/{log,prompt,context,sql}.mjs` | Output, prompts, per-command bootstrap, SQL splitting |
 | `cli/lib/users.mjs` | Operators: key minting and hashing, the D1 `users` table, and the Zero Trust allow-list projection. The most credential-sensitive file in the CLI |
+| `cli/lib/ip-allowlist.mjs` | The CLI side of [IP allowlist mode](guides/ip-allowlist-mode.md): checking the settings, rendering them, and removing or restoring Access in the right order |
 | `cli/lib/permissions.mjs` | The API-token permission list, printed by both the help screen and `setup` so the two cannot drift |
 | `cli/lib/r2s3.mjs` | Dependency-free SigV4 signer + R2 object listing. Used only by `destroy`, because the v4 API has no reliable object list |
 | `cli/commands/*.mjs` | One file per command, each exporting `run(args) → exit code` |
 | `db/schema.sql` | The D1 schema, idempotent and commented |
 | `workers/black-holes/src/index.js` | HTTP + email capture ([black-holes.md](internals/black-holes.md)) |
 | `workers/autopilot/src/index.js` | REST + MCP for agents ([autopilot.md](internals/autopilot.md)) |
+| `workers/shared/ip-allowlist.js` | The source IP check for IP allowlist mode, used by the dashboard, Autopilot and the CLI; `ip-allowlist.test.mjs` pins it |
 | `workers/cleanup/src/index.js` | Scheduled retention ([cleanup.md](internals/cleanup.md)) |
 | `dashboard/public/js/*.jsx` | Frontend ([dashboard.md](internals/dashboard.md)) |
 | `dashboard/src/index.js` | The dashboard Worker: entry, `ROUTES` table, one `try/catch` |
@@ -183,19 +185,22 @@ command, so error handling and the `A51_API_BASE` test override keep working.
 
 ## Testing
 
-There is no test suite in the repository, with one deliberate exception. What
+There is no test suite in the repository, with two deliberate exceptions. What
 exists instead:
 
 - **`./a51 doctor`** is the acceptance test for a deployment: bindings, domains,
   routing, policies, plus live probes of all three hostnames.
-- **`node dashboard/src/router.test.mjs`** is the exception, and the only test
-  file here. Plain node, no dependencies, no framework. It pins the dashboard's
+- **`node dashboard/src/router.test.mjs`** is the first exception. Plain node, no dependencies, no framework. It pins the dashboard's
   API route precedence, which is the one behavior in this repository that fails
   *silently*. Get it wrong and nothing throws, nothing fails to deploy, and
   `doctor` sees a healthy dashboard. The request just reaches the wrong handler and returns a
   believable 404. It parses the route table out of `src/index.js`, so a route
   added there is covered automatically. Run it after touching the router or that
   table. See [decisions.md](decisions.md#one-test-file-for-route-precedence-and-only-that).
+- **`node workers/shared/ip-allowlist.test.mjs`** is the second. It pins the source IP
+  check used by [IP allowlist mode](guides/ip-allowlist-mode.md), where a mistake
+  would let strangers in without anything looking broken. Run it after touching
+  `workers/shared/ip-allowlist.js`.
 - **`./a51 setup --dry-run`** resolves configuration and prints the plan without
   touching Cloudflare.
 - **Smoke tests** per component: [black-holes.md](internals/black-holes.md#deploying-and-testing),

@@ -41,6 +41,7 @@ Task-oriented. Read top to bottom the first time; skim by heading afterward.
 | [verify-deployment](guides/verify-deployment.md) | What a healthy deployment looks like in the Cloudflare dashboard, screenshot by screenshot: the four Workers, D1, R2, and the Access application on its single hostname |
 | [usage](guides/usage.md) | The engagement playbooks: blind SSRF, response control and redirects, XXE exfiltration, blind XSS beacons, email-driven flows, OAuth `redirect_uri` interception, payload hosting, agent-driven testing, noise control, evidence and clean-up |
 | [operations](guides/operations.md) | Day-two: deploying changes, adding and removing black holes, putting subdomains on the catcher by hand (one, all of them, or mail), purging, retention, reading logs, health checks, key rotation, quotas and cost, renaming things, teardown |
+| [ip-allowlist-mode](guides/ip-allowlist-mode.md) | An optional mode, off by default, that lets people in by source IP instead of Cloudflare Access and Autopilot keys: what you need first, how to switch it on and off, what gets refused and what it costs you |
 | [troubleshooting](guides/troubleshooting.md) | Symptom → probable cause → fix, grouped by subsystem. Start with `./a51 doctor`, since most rows here are something it names for you |
 | [upgrading](guides/upgrading.md) | Version to version, for the upgrades that need more than `git pull`. Currently v1.0.0 → v1.1.0: the dashboard moving off Pages, the schema migration, and the two steps `doctor` cannot verify for you |
 

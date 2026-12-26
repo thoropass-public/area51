@@ -20,6 +20,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import { saveEnv } from './env.mjs';
 import { ok, skip, color } from './log.mjs';
 import { ensureAccess, ensureAccessList, ACCESS_LIST_NAME } from './provision.mjs';
+import { allowlistState } from './ip-allowlist.mjs';
 
 /** sha256 of the whole key string, hex. Must match the worker's hash exactly. */
 export function hashKey(key) {
@@ -155,6 +156,11 @@ export function mcpRegisterLines(autopilotHostname, key) {
  * repair path (`./a51 users sync`) to reconcile the application too.
  */
 export async function syncOperators(cf, accountId, env, { followUps = [], previousCount = null, force = false } = {}) {
+  // Every caller checks this for itself. It is repeated here because this is the
+  // one function that can bring Access back.
+  const ipMode = allowlistState(env);
+  if (ipMode.on || ipMode.error) throw new Error(ipMode.error || 'IP allowlist mode is on, so Cloudflare Access is not managed');
+
   const emails = await allowListFrom(cf, accountId, env.D1_DATABASE_ID);
 
   const list = await ensureAccessList(cf, accountId, { listId: env.ACCESS_LIST_ID });

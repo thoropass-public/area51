@@ -42,10 +42,10 @@ jobs:
 
       # CONTRIBUTING.md: syntax-check with `node --check <file>`. This applies
       # that rule to every module in the repo instead of only the file being
-      # edited. There is no test suite beyond the one file checked in the next
-      # step, so for a project that deploys to your own Cloudflare account and
-      # has no shared instance to test against, these three steps are the most
-      # a CI run can honestly assert.
+      # edited. There is no test suite beyond the two files run below, so for a
+      # project that deploys to your own Cloudflare account and has no shared
+      # instance to test against, these four steps are the most a CI run can
+      # honestly assert.
       - name: Parse every JS module
         run: |
           find . -type f \( -name '*.mjs' -o -name '*.js' \) \
@@ -53,7 +53,7 @@ jobs:
             -not -path './.git/*' \
             -print0 | xargs -0 -n1 node --check
 
-      # The repository's only test. Route precedence is the one behavior here
+      # The first of the repository's two tests. Route precedence is a behavior
       # that fails SILENTLY: a mis-resolved route throws nothing, deploys fine,
       # and leaves `./a51 doctor` reporting a healthy dashboard, so neither the
       # syntax check above nor the acceptance test on a live deployment can see
@@ -63,6 +63,12 @@ jobs:
       # added there is covered here with no change to this file.
       - name: Verify dashboard route precedence
         run: node dashboard/src/router.test.mjs
+
+      # The second one. In IP allowlist mode this check is all that stands in
+      # front of the dashboard and Autopilot, and a range that matches too much
+      # looks perfectly healthy from the outside.
+      - name: Verify the source IP check
+        run: node workers/shared/ip-allowlist.test.mjs
 
       # dashboard/public/ is the [assets] directory: every file under it is
       # downloadable by anyone who can reach the dashboard hostname. Server-side

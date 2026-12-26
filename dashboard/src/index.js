@@ -30,10 +30,16 @@
 // index.html with tab state, not a client-side-routed SPA, so a
 // single-page-application fallback would be wrong as well as pointless.
 //
+// IP allowlist mode is the exception to all of the above, and it is off by
+// default. There is no Cloudflare Access in that mode, so the static files need
+// the IP check too. The CLI renders `run_worker_first = true` and an ASSETS
+// binding for it, and this Worker hands the files out once the check has passed.
+//
 // No CORS headers anywhere. The API is same-origin, called only by the page it
 // is served next to, and sits behind Cloudflare Access. Adding permissive CORS
 // would widen that for nothing.
 
+import { allowlistGate } from '../../workers/shared/ip-allowlist.js';
 import { errResp } from './api/shared.js';
 import { buildRouter } from './router.js';
 
@@ -90,12 +96,18 @@ const match = buildRouter(ROUTES);
 
 export default {
   async fetch(request, env, ctx) {
+    // First, before we even parse the URL. Does nothing unless IP allowlist mode
+    // is on.
+    const ipMode = allowlistGate(request, env, 'dashboard');
+    if (ipMode.response) return ipMode.response;
+
     const url = new URL(request.url);
 
     // Only /api/* should ever arrive here (run_worker_first). Anything else
     // means the asset routing was misconfigured, and answering 404 is both
     // honest and cheap, because there is no ASSETS binding to fall back to.
     if (url.pathname !== '/api' && !url.pathname.startsWith('/api/')) {
+      if (ipMode.on && env.ASSETS) return env.ASSETS.fetch(request);
       return errResp('Not found', 404);
     }
 

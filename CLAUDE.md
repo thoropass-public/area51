@@ -186,7 +186,7 @@ schema, domain bindings and the Access policy.
    and **matching splits the raw `url.pathname` by segment**, never `URLPattern`,
    which canonicalizes the path and would decode the `%2F` that every endpoint
    URI arrives with. This is the one thing here that breaks *silently*, so it has
-   the repo's only test file. Adding a route means editing the table and running
+   one of the repo's two test files. Adding a route means editing the table and running
    `node dashboard/src/router.test.mjs`.
 
 8. **Operators live in D1, and a key is shown once.** The `users` table is the
@@ -253,6 +253,26 @@ schema, domain bindings and the Access policy.
     because it tears down directly rather than through that command. See
     [docs/decisions.md](docs/decisions.md#the-primary-black-hole-cannot-be-removed).
 
+11. **IP allowlist mode is off by default and refuses when in doubt.**
+    `IP_ALLOWLIST_MODE` replaces Access and Autopilot keys with a source IP check
+    in the dashboard and Autopilot. The rules for touching it:
+    - **With the variables unset, nothing may change.** Not the rendered
+      `wrangler.toml` settings, not the API calls, not the output.
+    - **`allowlistGate()` is the first line of both `fetch` handlers**, and every
+      error ends in a `403`. It reads `CF-Connecting-IP` and no other header. The
+      black hole never uses it.
+    - **One parser.** `workers/shared/ip-allowlist.js` is imported by the Workers and
+      by the CLI. Run `node workers/shared/ip-allowlist.test.mjs` after touching it.
+    - **Only `setup` switches the mode**, because the order is what keeps the
+      dashboard closed: the check is live before Access goes, and Access answers
+      before the check goes. `IP_ALLOWLIST_ACCESS_REMOVED` in `.env` tracks that.
+    - **Never delete from `users`.** Switching back depends on those rows.
+    - Invariant 6's scoped `run_worker_first` and missing `ASSETS` binding hold
+      for the default mode. This mode changes both, at render time only, in
+      [cli/lib/ip-allowlist.mjs](cli/lib/ip-allowlist.mjs).
+
+    See [docs/guides/ip-allowlist-mode.md](docs/guides/ip-allowlist-mode.md).
+
 ## Provisioning specifics (the CLI)
 
 - Provisioning goes through the hand-written REST client
@@ -305,7 +325,8 @@ schema, domain bindings and the Access policy.
   and Autopilot keys together). `./a51 <cmd> --help` for each.
 - **Syntax-check CLI edits:** `node --check <file>` (the CLI is plain ESM, no
   build). There is no test suite; `./a51 doctor` is how a deployment is verified.
-  **One deliberate exception:** `node dashboard/src/router.test.mjs` pins the
+  **Two deliberate exceptions.** `node workers/shared/ip-allowlist.test.mjs` pins the
+  source IP check for IP allowlist mode, and `node dashboard/src/router.test.mjs` pins the
   dashboard's route precedence, because that is the one behavior here that breaks
   *silently*: a mis-resolved route runs the wrong handler and answers a
   plausible 404, which no binding check or live probe can see. Run it after
@@ -336,7 +357,7 @@ page in the same commit:
 
 | Tier | Holds | Update it when you change… |
 |---|---|---|
-| [docs/guides/](docs/guides/) | getting-started, verify-deployment, usage, operations, troubleshooting, upgrading | setup steps, an operator workflow, a failure mode, anything an existing deployment has to do by hand to take a new version |
+| [docs/guides/](docs/guides/) | getting-started, verify-deployment, usage, operations, ip-allowlist-mode, troubleshooting, upgrading | setup steps, an operator workflow, a failure mode, anything an existing deployment has to do by hand to take a new version |
 | [docs/reference/](docs/reference/) | cli, configuration, api, database | a command or flag, a `.env` value, a route, a column |
 | [docs/internals/](docs/internals/) | architecture, black-holes, autopilot, dashboard, cleanup | how a runtime piece behaves |
 

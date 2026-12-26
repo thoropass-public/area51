@@ -10,6 +10,7 @@ import { loadContext, zoneForHostname } from '../lib/context.mjs';
 import { heading, section, plain, color, info, hint, summary, sym } from '../lib/log.mjs';
 import { applySchema, ensureBlackHole } from '../lib/provision.mjs';
 import { listUsers, syncOperators } from '../lib/users.mjs';
+import { allowlistState, checkDeployedGate, unreachableEntries, probeGate } from '../lib/ip-allowlist.mjs';
 
 const REQUIRED_TABLES = ['domains', 'email_blacklist', 'emails', 'endpoints', 'ip_blacklist', 'requests', 'users'];
 
@@ -381,115 +382,123 @@ export async function run(args) {
 
   // ── access ────────────────────────────────────────────────────────────────
   section('Access control');
-  // The users table is the only allow-list there is. Reading it here is also how
-  // drift is caught: what Cloudflare Access actually enforces is compared against
-  // it below, rather than against a second copy in .env that could be stale.
-  let users = [];
-  let usersReadable = false;
-  if (env.D1_DATABASE_ID && tables.includes('users')) {
+  const ipMode = allowlistState(env);
+  if (ipMode.on || ipMode.error) {
+    await checkAllowlist(r, cf, accountId, env, ipMode);
+  } else {
+    if (ipMode.accessRemoved) {
+      r.fail('IP allowlist mode is off in .env, but it is still what is deployed', 'Run `./a51 setup` to restore Cloudflare Access and finish switching it off.');
+    }
+    // The users table is the only allow-list there is. Reading it here is also how
+    // drift is caught: what Cloudflare Access actually enforces is compared against
+    // it below, rather than against a second copy in .env that could be stale.
+    let users = [];
+    let usersReadable = false;
+    if (env.D1_DATABASE_ID && tables.includes('users')) {
+      try {
+        users = await listUsers(cf, accountId, env.D1_DATABASE_ID);
+        usersReadable = true;
+        if (users.length) {
+          r.ok(`${users.length} operator${users.length === 1 ? '' : 's'}: ${users.map((u) => u.email).join(', ')}`);
+        } else {
+          r.fail('the users table is empty, so nobody can open the dashboard or reach Autopilot', 'Add yourself: `./a51 users add`.');
+        }
+      } catch (err) {
+        r.warn(`could not read the users table: ${err.message}`);
+      }
+    } else if (env.D1_DATABASE_ID) {
+      r.fail('the users table does not exist, so Autopilot rejects every call', 'Run `./a51 doctor --fix` to apply db/schema.sql, then `./a51 users add`.');
+    }
+    const allowed = users.map((u) => u.email);
+
     try {
-      users = await listUsers(cf, accountId, env.D1_DATABASE_ID);
-      usersReadable = true;
-      if (users.length) {
-        r.ok(`${users.length} operator${users.length === 1 ? '' : 's'}: ${users.map((u) => u.email).join(', ')}`);
+      const apps = (await cf.listAccessApps(accountId)) || [];
+      const app = apps.find((a) => (a.domain || '').replace(/\/$/, '') === env.DASHBOARD_HOSTNAME);
+      if (!app) {
+        if (fix && allowed.length) {
+          await repair(r, `could not create the Access application on ${env.DASHBOARD_HOSTNAME}`,
+            () => syncOperators(cf, accountId, env, { followUps, force: true }));
+        } else {
+          r.fail(`no Cloudflare Access application protects ${env.DASHBOARD_HOSTNAME}, so the dashboard is open to anyone`, allowed.length ? 'Run `./a51 users sync` (or `./a51 doctor --fix`).' : 'Add an operator first: `./a51 users add`.');
+        }
       } else {
-        r.fail('the users table is empty, so nobody can open the dashboard or reach Autopilot', 'Add yourself: `./a51 users add`.');
+        const policies = (await cf.get(`/accounts/${accountId}/access/apps/${app.id}/policies`)) || [];
+        const allows = policies.filter((p) => p.decision === 'allow');
+        if (!allows.length) r.fail(`the Access app on ${env.DASHBOARD_HOSTNAME} has no allow policy, so nobody can get in`, 'Run `./a51 users sync`.');
+        else r.ok(`Access protects ${env.DASHBOARD_HOSTNAME} (${allows.length} allow policy, session ${app.session_duration || 'default'})`);
+
+        // Drift between D1 and what Access actually enforces.
+        //
+        // Resolving this means following an indirection: the policy does not hold
+        // addresses, it holds a reference to a Zero Trust email list, and the
+        // addresses live in that list's items. A check that only reads inline
+        // `email` rules sees an empty policy and reports every operator as locked
+        // out, which is exactly backward, and alarming enough to send someone
+        // "fixing" a deployment that was fine.
+        if (usersReadable && users.length) {
+          const enforced = new Set();
+          const referencedLists = new Set();
+          let unresolved = false;
+          for (const p of allows) {
+            for (const rule of p.include || []) {
+              if (rule.email && rule.email.email) enforced.add(String(rule.email.email).toLowerCase());
+              else if (rule.email_domain && rule.email_domain.domain) enforced.add(`@${String(rule.email_domain.domain).toLowerCase()}`);
+              else if (rule.email_list && rule.email_list.id) referencedLists.add(rule.email_list.id);
+            }
+          }
+          for (const id of referencedLists) {
+            try {
+              const items = (await cf.getZeroTrustListItems(accountId, id)) || [];
+              for (const i of items) {
+                const value = String(i.value || '').toLowerCase();
+                if (value) enforced.add(value);
+              }
+            } catch (err) {
+              // Cannot read the list, so cannot compare. Say so rather than
+              // treating "unknown" as "empty" and condemning every operator.
+              unresolved = true;
+              r.warn(`could not read the Access email list ${id}: ${err.message}`, 'The token needs Account · Zero Trust:Edit to read it.');
+            }
+          }
+
+          if (env.ACCESS_LIST_ID && referencedLists.size && !referencedLists.has(env.ACCESS_LIST_ID)) {
+            r.warn(`the Access policy points at a different list than ACCESS_LIST_ID (${env.ACCESS_LIST_ID})`, `It uses ${[...referencedLists].join(', ')}. Point ACCESS_LIST_ID at the one in use, or run \`./a51 users sync\` to adopt yours.`);
+          }
+
+          const stale = [...enforced].filter((e) => !e.startsWith('@') && !allowed.includes(e));
+          const absent = allowed.filter((e) => !enforced.has(e));
+          const repairAccess = () => syncOperators(cf, accountId, env, { followUps, force: true });
+
+          if (unresolved) {
+            // Deliberately no verdict: an unreadable list is a permissions problem,
+            // already reported above, not evidence about who can log in.
+          } else if (stale.length) {
+            if (fix) {
+              await repair(r, 'could not remove stale identities from the Access allow-list', repairAccess,
+                `removed ${stale.join(', ')}, no longer operators`);
+            } else {
+              r.fail(`Access still admits ${stale.join(', ')}, who are not in the users table`, 'A revocation did not reach Cloudflare. Run `./a51 users sync` (or `./a51 doctor --fix`).');
+            }
+          } else if (absent.length) {
+            if (fix) {
+              await repair(r, 'could not add missing operators to the Access allow-list', repairAccess,
+                `added ${absent.join(', ')} to the allow-list`);
+            } else {
+              r.fail(`${absent.join(', ')} are operators but Access does not admit them, so they cannot log in`, 'Run `./a51 users sync` (or `./a51 doctor --fix`).');
+            }
+          } else {
+            r.ok(`the Access allow-list matches the users table (${allowed.length} operator${allowed.length === 1 ? '' : 's'})`);
+          }
+        }
+
+        // One hostname is checked because one hostname is all there is. The
+        // dashboard worker sets workers_dev = false and preview_urls = false, so
+        // DASHBOARD_HOSTNAME is the only name it answers on and there is no
+        // second URL that could be left unauthenticated.
       }
     } catch (err) {
-      r.warn(`could not read the users table: ${err.message}`);
+      r.warn(`could not check Cloudflare Access: ${err.message}`, 'The token needs Account · Access: Apps:Edit and Access: Policies:Edit to read this.');
     }
-  } else if (env.D1_DATABASE_ID) {
-    r.fail('the users table does not exist, so Autopilot rejects every call', 'Run `./a51 doctor --fix` to apply db/schema.sql, then `./a51 users add`.');
-  }
-  const allowed = users.map((u) => u.email);
-
-  try {
-    const apps = (await cf.listAccessApps(accountId)) || [];
-    const app = apps.find((a) => (a.domain || '').replace(/\/$/, '') === env.DASHBOARD_HOSTNAME);
-    if (!app) {
-      if (fix && allowed.length) {
-        await repair(r, `could not create the Access application on ${env.DASHBOARD_HOSTNAME}`,
-          () => syncOperators(cf, accountId, env, { followUps, force: true }));
-      } else {
-        r.fail(`no Cloudflare Access application protects ${env.DASHBOARD_HOSTNAME}, so the dashboard is open to anyone`, allowed.length ? 'Run `./a51 users sync` (or `./a51 doctor --fix`).' : 'Add an operator first: `./a51 users add`.');
-      }
-    } else {
-      const policies = (await cf.get(`/accounts/${accountId}/access/apps/${app.id}/policies`)) || [];
-      const allows = policies.filter((p) => p.decision === 'allow');
-      if (!allows.length) r.fail(`the Access app on ${env.DASHBOARD_HOSTNAME} has no allow policy, so nobody can get in`, 'Run `./a51 users sync`.');
-      else r.ok(`Access protects ${env.DASHBOARD_HOSTNAME} (${allows.length} allow policy, session ${app.session_duration || 'default'})`);
-
-      // Drift between D1 and what Access actually enforces.
-      //
-      // Resolving this means following an indirection: the policy does not hold
-      // addresses, it holds a reference to a Zero Trust email list, and the
-      // addresses live in that list's items. A check that only reads inline
-      // `email` rules sees an empty policy and reports every operator as locked
-      // out, which is exactly backward, and alarming enough to send someone
-      // "fixing" a deployment that was fine.
-      if (usersReadable && users.length) {
-        const enforced = new Set();
-        const referencedLists = new Set();
-        let unresolved = false;
-        for (const p of allows) {
-          for (const rule of p.include || []) {
-            if (rule.email && rule.email.email) enforced.add(String(rule.email.email).toLowerCase());
-            else if (rule.email_domain && rule.email_domain.domain) enforced.add(`@${String(rule.email_domain.domain).toLowerCase()}`);
-            else if (rule.email_list && rule.email_list.id) referencedLists.add(rule.email_list.id);
-          }
-        }
-        for (const id of referencedLists) {
-          try {
-            const items = (await cf.getZeroTrustListItems(accountId, id)) || [];
-            for (const i of items) {
-              const value = String(i.value || '').toLowerCase();
-              if (value) enforced.add(value);
-            }
-          } catch (err) {
-            // Cannot read the list, so cannot compare. Say so rather than
-            // treating "unknown" as "empty" and condemning every operator.
-            unresolved = true;
-            r.warn(`could not read the Access email list ${id}: ${err.message}`, 'The token needs Account · Zero Trust:Edit to read it.');
-          }
-        }
-
-        if (env.ACCESS_LIST_ID && referencedLists.size && !referencedLists.has(env.ACCESS_LIST_ID)) {
-          r.warn(`the Access policy points at a different list than ACCESS_LIST_ID (${env.ACCESS_LIST_ID})`, `It uses ${[...referencedLists].join(', ')}. Point ACCESS_LIST_ID at the one in use, or run \`./a51 users sync\` to adopt yours.`);
-        }
-
-        const stale = [...enforced].filter((e) => !e.startsWith('@') && !allowed.includes(e));
-        const absent = allowed.filter((e) => !enforced.has(e));
-        const repairAccess = () => syncOperators(cf, accountId, env, { followUps, force: true });
-
-        if (unresolved) {
-          // Deliberately no verdict: an unreadable list is a permissions problem,
-          // already reported above, not evidence about who can log in.
-        } else if (stale.length) {
-          if (fix) {
-            await repair(r, 'could not remove stale identities from the Access allow-list', repairAccess,
-              `removed ${stale.join(', ')}, no longer operators`);
-          } else {
-            r.fail(`Access still admits ${stale.join(', ')}, who are not in the users table`, 'A revocation did not reach Cloudflare. Run `./a51 users sync` (or `./a51 doctor --fix`).');
-          }
-        } else if (absent.length) {
-          if (fix) {
-            await repair(r, 'could not add missing operators to the Access allow-list', repairAccess,
-              `added ${absent.join(', ')} to the allow-list`);
-          } else {
-            r.fail(`${absent.join(', ')} are operators but Access does not admit them, so they cannot log in`, 'Run `./a51 users sync` (or `./a51 doctor --fix`).');
-          }
-        } else {
-          r.ok(`the Access allow-list matches the users table (${allowed.length} operator${allowed.length === 1 ? '' : 's'})`);
-        }
-      }
-
-      // One hostname is checked because one hostname is all there is. The
-      // dashboard worker sets workers_dev = false and preview_urls = false, so
-      // DASHBOARD_HOSTNAME is the only name it answers on and there is no
-      // second URL that could be left unauthenticated.
-    }
-  } catch (err) {
-    r.warn(`could not check Cloudflare Access: ${err.message}`, 'The token needs Account · Access: Apps:Edit and Access: Policies:Edit to read this.');
   }
 
   // ── live probes ───────────────────────────────────────────────────────────
@@ -508,7 +517,17 @@ export async function run(args) {
     else r.warn(`https://${row.domain} answered ${res.status} on an unknown path, expected 404`);
   }
 
-  if (env.AUTOPILOT_HOSTNAME) {
+  // In IP allowlist mode both hosts are judged by the IP check instead.
+  const gated = ipMode.on || Boolean(ipMode.error);
+  if (gated && !ipMode.error) {
+    for (const [hostname, path] of [[env.AUTOPILOT_HOSTNAME, '/domains'], [env.DASHBOARD_HOSTNAME, '/']]) {
+      if (!hostname) continue;
+      const { level, message } = await probeGate(hostname, path, env);
+      r[level](message, level === 'ok' ? undefined : 'Run `./a51 setup` to apply .env again, then check once more.');
+    }
+  }
+
+  if (!gated && env.AUTOPILOT_HOSTNAME) {
     // No key is sent, because no key is stored: every operator's key is shown
     // once and lives only wherever they put it. So this probes the two answers
     // that do not need one, and the distinction between them is the whole point.
@@ -540,7 +559,7 @@ export async function run(args) {
     }
   }
 
-  if (env.DASHBOARD_HOSTNAME) {
+  if (!gated && env.DASHBOARD_HOSTNAME) {
     const res = await probe(`https://${env.DASHBOARD_HOSTNAME}/`);
     if (!res.ok) r.fail(`https://${env.DASHBOARD_HOSTNAME} did not respond: ${res.error}`, 'DNS or the worker Custom Domain may still be provisioning.');
     else if ([301, 302, 303, 307, 308].includes(res.status) && /cloudflareaccess\.com/.test(res.location)) r.ok('the dashboard redirects to the Cloudflare Access login (protected)');
@@ -552,6 +571,37 @@ export async function run(args) {
 
   summarize(r);
   return r.fails.length ? 1 : 0;
+}
+
+/** The access checks for IP allowlist mode, in place of the ones for Access. */
+async function checkAllowlist(r, cf, accountId, env, ipMode) {
+  if (ipMode.error) {
+    r.fail(ipMode.error, 'Fix it in .env, then run `./a51 setup`.');
+    return;
+  }
+  r.ok(`IP allowlist mode is on, allowing ${ipMode.entries.map((e) => e.text).join(', ')}`);
+
+  const unreachable = unreachableEntries(ipMode);
+  if (unreachable.length) {
+    r.warn(`${unreachable.join(', ')} can never match`, 'Cloudflare sees public addresses only. Use the public IP your VPN sends traffic from, not an address inside it.');
+  }
+
+  try {
+    const problems = await checkDeployedGate(cf, accountId, env);
+    if (problems.length) for (const p of problems) r.fail(p, 'Run `./a51 setup`.');
+    else r.ok('both Workers are deployed with this allowlist');
+  } catch (err) {
+    r.warn(`could not read the deployed Workers: ${err.message}`);
+  }
+
+  try {
+    const apps = (await cf.listAccessApps(accountId)) || [];
+    const left = apps.some((a) => (a.domain || '').replace(/\/$/, '') === env.DASHBOARD_HOSTNAME);
+    if (left) r.fail('the Cloudflare Access application is still there', 'Run `./a51 setup` to remove it.');
+    else r.ok('the Cloudflare Access application is gone, as it should be in this mode');
+  } catch (err) {
+    r.warn(`could not check Cloudflare Access: ${err.message}`);
+  }
 }
 
 function summarize(r) {

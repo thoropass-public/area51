@@ -30,6 +30,8 @@ import { loadContext } from '../lib/context.mjs';
 import { heading, step, plain, ok, warn, info, hint, color, table, resetSteps, die } from '../lib/log.mjs';
 import { ask, confirm, closePrompts } from '../lib/prompt.mjs';
 import { listUsers, upsertUser, normalizeEmail, mcpRegisterLines, syncOperators } from '../lib/users.mjs';
+import { loadEnv } from '../lib/env.mjs';
+import { allowlistState, refuseUserChanges } from '../lib/ip-allowlist.mjs';
 
 const USAGE = [
   './a51 users [list]                  who has access, and their key ids',
@@ -43,6 +45,10 @@ export async function run(args) {
   const positional = args.filter((a) => !a.startsWith('-'));
   const action = positional[0] || 'list';
   const arg = positional[1];
+
+  // In IP allowlist mode nobody signs in and nobody holds a key, so there is
+  // nothing to manage. Listing still works, because the rows are still there.
+  if (['add', 'remove', 'rotate-key', 'sync'].includes(action)) refuseUserChanges(loadEnv());
 
   const ctx = await loadContext({ needDatabase: true });
   resetSteps();
@@ -61,6 +67,22 @@ export async function run(args) {
 async function list({ env, cf, accountId }) {
   heading(`Operators ${color.dim(`database ${env.D1_DATABASE_NAME}`)}`);
   const users = await listUsers(cf, accountId, env.D1_DATABASE_ID);
+
+  if (allowlistState(env).on) {
+    plain('');
+    info('IP allowlist mode is on. These operators are kept for later, but nothing checks them right now.');
+    plain('');
+    if (!users.length) {
+      info(color.dim('no operators in the database'));
+      return 0;
+    }
+    table([
+      [color.dim('EMAIL'), color.dim('KEY ID'), color.dim('ADDED')],
+      ...users.map((u) => [color.cyan(u.email), u.key_id, color.dim((u.created_at || '').slice(0, 10))]),
+    ]);
+    plain('');
+    return 0;
+  }
 
   if (!users.length) {
     plain('');

@@ -336,6 +336,10 @@ this order. None of these steps need the lost machine:
 
 ## Changing who can log in
 
+This section is about the normal logins. If you use
+[IP allowlist mode](ip-allowlist-mode.md), access is decided by
+`IP_ALLOWLIST` and these commands are switched off.
+
 ```bash
 ./a51 users                                   # same as `list`, read-only
 ./a51 users list                              # who has access, and their key ids

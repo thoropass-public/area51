@@ -11,6 +11,7 @@
 // separately inside the first gate, since it is the one step that changes the zone
 // rather than just removing AREA 51.
 
+import { finishSwitchOff } from '../lib/ip-allowlist.mjs';
 import { loadContext, zoneForHostname } from '../lib/context.mjs';
 import { heading, plain, ok, warn, skip, color, info } from '../lib/log.mjs';
 import { typeToConfirm, confirm, closePrompts } from '../lib/prompt.mjs';
@@ -178,6 +179,11 @@ export async function run() {
   } else {
     skip('no operator email list recorded in .env');
   }
+
+  // Both Workers and Access are gone now, so there is no IP allowlist switch left
+  // to finish. Without this the next setup would wait for Access on a hostname
+  // that no longer exists.
+  if (env.IP_ALLOWLIST_ACCESS_REMOVED) finishSwitchOff(env);
 
   await teardownEmailRouting(cf, accountId, env);
 
